@@ -2,9 +2,9 @@ name: daily-push
 
 on:
   schedule:
-    # 每天 12:00 UTC = 北京时间 20:00
+    # 每天 12:05 UTC = 北京时间 20:05（避开整点：GitHub 的定时任务在整点最容易被延迟或丢弃）
     # 想改时间就改这里：北京时间 = UTC + 8，例如 21:30 → '30 13 * * *'
-    - cron: '0 12 * * *'
+    - cron: '5 12 * * *'
   workflow_dispatch: # 允许手动点一次，方便测试
     inputs:
       selftest:
