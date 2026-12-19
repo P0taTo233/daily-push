@@ -1,0 +1,59 @@
+name: daily-push
+
+on:
+  schedule:
+    # 每天 12:00 UTC = 北京时间 20:00
+    # 想改时间就改这里：北京时间 = UTC + 8，例如 21:30 → '30 13 * * *'
+    - cron: '0 12 * * *'
+  workflow_dispatch: # 允许手动点一次，方便测试
+
+permissions:
+  contents: write # 需要把图片推到 assets 分支
+
+concurrency:
+  group: daily-push
+  cancel-in-progress: false
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: 装中文字体
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: 装依赖
+        run: npm ci --no-audit --no-fund
+
+      - name: 生成并推送
+        env:
+          TZ: Asia/Shanghai
+          TZ_NAME: Asia/Shanghai
+
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || 'https://api.deepseek.com/v1' }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || 'deepseek-chat' }}
+
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node src/index.js
+
+      - name: 保存当天卡片（方便排查）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: card-${{ github.run_id }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: ignore
