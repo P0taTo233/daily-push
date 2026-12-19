@@ -35,10 +35,10 @@ const META = 'margin:2px 0 0;font-size:12px;line-height:1.5;color:#8a94a6';
 const ZHTXT = 'margin:4px 0 0;font-size:15px;line-height:1.65;color:#3c3c3c';
 
 /**
- * 消息正文：导语 → 10 条项目（每条仓库名可点）→ 配图 → 收尾
+ * 消息正文：导语 → 10 条项目（每条仓库名可点）→ 收尾
  * projects: [{ fullName, url, language, stars, category, zh, description }]
  */
-export function buildHtml({ digest, projects = [], imageUrl, dateText, footer, links = [] }) {
+export function buildHtml({ digest, projects = [], dateText, footer, links = [] }) {
   const allowed = new Set(links.map((l) => l.url));
   const parts = [];
 
@@ -72,12 +72,6 @@ export function buildHtml({ digest, projects = [], imageUrl, dateText, footer, l
         `</div>`
     );
   });
-
-  if (imageUrl) {
-    parts.push(
-      `<p style="margin:16px 0 0"><img src="${escHtml(imageUrl)}" style="max-width:100%;border-radius:10px" alt="每日卡片"/></p>`
-    );
-  }
 
   if (footer) {
     parts.push(

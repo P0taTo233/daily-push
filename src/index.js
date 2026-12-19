@@ -1,10 +1,8 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildListCard, renderPng } from './card.js';
 import { annotateProjects } from './ai.js';
 import { fetchDailyProjects } from './trending.js';
-import { publishImage, buildImageUrl, waitForImage } from './publish.js';
 import { sendPushPlus, buildHtml } from './push.js';
 import { parseLinks, escHtml } from './links.js';
 
@@ -135,7 +133,7 @@ async function main() {
   const date = dateOverride || info.iso;
 
   // ---------- 1. 抓项目 ----------
-  console.log(`[1/4] 抓取 GitHub 今日项目（${date}）${sample ? ' — 使用示例数据' : ''}`);
+  console.log(`[1/3] 抓取 GitHub 今日项目（${date}）${sample ? ' — 使用示例数据' : ''}`);
   let projects;
   if (sample) {
     projects = SAMPLE_PROJECTS;
@@ -148,7 +146,7 @@ async function main() {
   console.log(`      选出 ${projects.length} 个：${projects.map((p) => p.fullName).join(', ')}`);
 
   // ---------- 2. AI 写导读 ----------
-  console.log('[2/4] 生成中文导读');
+  console.log('[2/3] 生成中文导读');
   let copy;
   let usedFallback = false;
   if (sample) {
@@ -178,83 +176,24 @@ async function main() {
     zh: zhByRepo.get(p.fullName.toLowerCase()) || (p.description || '暂无简介').slice(0, 46),
   }));
 
-  // ---------- 3. 渲染榜单卡片 ----------
-  const cardDoc = {
-    brand: process.env.BRAND || 'GitHub 每日精选',
-    dateText: info.text,
-    title: copy.title,
-    digest: copy.digest,
-    footer: copy.footer,
-    projects: rich.map((p) => ({
-      fullName: p.fullName,
-      language: p.language,
-      stars: p.stars,
-      category: p.category,
-      zh: p.zh,
-    })),
-  };
-
-  console.log(`[3/4] 渲染榜单卡片：${copy.title}`);
-  const { svg, height } = buildListCard(cardDoc);
-  const png = renderPng(svg);
-
+  // ---------- 3. 落盘内容（便于排查） ----------
+  console.log('[3/3] 推送到微信');
   mkdirSync(OUT, { recursive: true });
-  writeFileSync(join(OUT, 'card.svg'), svg, 'utf8');
-  writeFileSync(join(OUT, 'card.png'), png);
-  writeFileSync(join(OUT, 'content.json'), JSON.stringify({ ...cardDoc, projects: rich }, null, 2), 'utf8');
-  console.log(`      out/card.png  ${(png.length / 1024).toFixed(0)} KB  1080×${height}`);
+  writeFileSync(
+    join(OUT, 'content.json'),
+    JSON.stringify({ date, title: copy.title, digest: copy.digest, footer: copy.footer, projects: rich }, null, 2),
+    'utf8'
+  );
 
   if (dry) {
-    console.log('[dry] 已跳过发布与推送，直接看 out/card.png');
+    console.log('[dry] 已跳过推送，内容写在 out/content.json');
     return;
   }
 
-  // ---------- 4. 发布图片 ----------
-  const [owner, repo] = (process.env.GITHUB_REPOSITORY || '').split('/');
-  const token = process.env.GITHUB_TOKEN || process.env.GH_PUSH_TOKEN;
-  let imageUrl = '';
-
-  if (owner && repo && token) {
-    try {
-      console.log('[4/4] 发布图片到 assets 分支');
-      const path = publishImage({ file: join(OUT, 'card.png'), date, owner, repo, token });
-
-      const candidates = [
-        buildImageUrl({
-          template: process.env.IMAGE_URL_TEMPLATE,
-          owner,
-          repo,
-          branch: 'assets',
-          path,
-        }),
-        `https://raw.githubusercontent.com/${owner}/${repo}/assets/${path}`,
-      ].filter(Boolean);
-
-      for (const url of candidates) {
-        console.log(`      检查 ${url}`);
-        if (await waitForImage(url)) {
-          imageUrl = url;
-          break;
-        }
-        console.log('      这个地址还没生效，试下一个');
-      }
-      if (!imageUrl) throw new Error('图片地址一直不可用');
-      console.log(`      可用：${imageUrl}`);
-    } catch (e) {
-      console.log(`      发布失败，降级为纯文字推送：${e.message}`);
-      imageUrl = '';
-    }
-  } else {
-    console.log('[4/4] 没有 GITHUB_REPOSITORY / GITHUB_TOKEN，跳过图片发布，只发文字');
-  }
-
-  // ---------- 推送 ----------
-  console.log('      推送到微信');
   const links = [...loadLinks(), ...rich.map((p) => ({ text: p.fullName, url: p.url }))];
   const html = buildHtml({
     digest: copy.digest,
     projects: rich,
-    imageUrl,
     dateText: info.text,
     footer: copy.footer,
     links,
