@@ -6,15 +6,14 @@ const FONT_STACK =
   "'Noto Sans CJK SC','Noto Sans SC','Source Han Sans SC','Microsoft YaHei','PingFang SC','Heiti SC',sans-serif";
 
 const C = {
-  bg0: '#0F1626',
-  bg1: '#1E2742',
-  glow: '#F2B24B',
-  accent: '#F2B24B',
-  fg: '#F4F7FF',
-  body: '#C7D2E8',
-  lead: '#9AAACB',
-  muted: '#8494B4',
-  line: 'rgba(148,166,198,0.22)',
+  bg0: '#161616',
+  bg1: '#0A0A0A',
+  accent: '#D4D4D4',
+  fg: '#F2F2F2',
+  body: '#C4C4C4',
+  lead: '#9A9A9A',
+  muted: '#7A7A7A',
+  line: 'rgba(255,255,255,0.14)',
 };
 
 const PAD_X = 80;
@@ -254,17 +253,12 @@ export function buildCard(doc) {
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${height}" viewBox="0 0 ${W} ${height}">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="${C.bg0}"/>
       <stop offset="1" stop-color="${C.bg1}"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.82" cy="0.05" r="0.6">
-      <stop offset="0" stop-color="${C.glow}" stop-opacity="0.22"/>
-      <stop offset="1" stop-color="${C.glow}" stop-opacity="0"/>
-    </radialGradient>
   </defs>
   <rect width="${W}" height="${height}" fill="url(#bg)"/>
-  <rect width="${W}" height="${height}" fill="url(#glow)"/>
   ${out.join('\n  ')}
 </svg>`;
 
@@ -280,4 +274,115 @@ export function renderPng(svg) {
     },
   });
   return resvg.render().asPng();
+}
+
+const shortStars = (n) => {
+  const v = Number(n) || 0;
+  return v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(v);
+};
+
+/**
+ * 榜单卡片：标题 + 导语 + 10 行项目（排名 / 仓库名 / 语言·星标·分类 / 一句中文）。
+ * doc: { brand, dateText, title, digest, footer, projects: [{ fullName, language, stars, category, zh }] }
+ */
+export function buildListCard(doc) {
+  const inner = W - PAD_X * 2;
+  const out = [];
+  let top = PAD_TOP;
+
+  const txt = (x, baseline, s, size, fill, weight = 400, anchor = 'start') =>
+    `<text x="${Number(x).toFixed(1)}" y="${baseline.toFixed(1)}" font-family="${FONT_STACK}" ` +
+    `font-size="${size}" font-weight="${weight}" fill="${fill}" text-anchor="${anchor}">${esc(s)}</text>`;
+
+  // ---------- 页眉 ----------
+  const headSize = 27;
+  const headBase = top + headSize * 0.78;
+  out.push(txt(PAD_X, headBase, doc.brand || 'GitHub 每日精选', headSize, C.muted, 600));
+  out.push(txt(W - PAD_X, headBase, doc.dateText || '', headSize, C.muted, 400, 'end'));
+  top = headBase + headSize * 0.5 + 28;
+  out.push(`<rect x="${PAD_X}" y="${top.toFixed(1)}" width="${inner}" height="1" fill="${C.line}"/>`);
+  top += 56;
+
+  // ---------- 标题 ----------
+  out.push(`<rect x="${PAD_X}" y="${top.toFixed(1)}" width="54" height="5" rx="2.5" fill="${C.accent}"/>`);
+  top += 5 + 42;
+
+  const titleSize = 62;
+  for (const line of wrap(doc.title, inner, titleSize).slice(0, 3)) {
+    out.push(txt(PAD_X, top + titleSize * 0.8, line, titleSize, C.fg, 700));
+    top += 88;
+  }
+  top += 8;
+
+  if (doc.digest) {
+    const dSize = 34;
+    for (const line of wrap(doc.digest, inner, dSize).slice(0, 3)) {
+      out.push(txt(PAD_X, top + dSize * 0.8, line, dSize, C.lead, 400));
+      top += 54;
+    }
+  }
+  top += 34;
+
+  // ---------- 榜单 ----------
+  const projects = doc.projects || [];
+  projects.forEach((p, i) => {
+    const rank = String(i + 1).padStart(2, '0');
+    const textX = PAD_X + 74;
+    const textW = inner - 74;
+
+    out.push(txt(PAD_X, top + 34 * 0.8, rank, 34, C.accent, 700));
+
+    let y = top;
+    const nameSize = 34;
+    for (const line of wrap(p.fullName, textW, nameSize).slice(0, 2)) {
+      out.push(txt(textX, y + nameSize * 0.8, line, nameSize, C.fg, 700));
+      y += 46;
+    }
+
+    const meta = [p.language || '其他', `★ ${shortStars(p.stars)}`, p.category].filter(Boolean).join(' · ');
+    out.push(txt(textX, y + 26 * 0.8, meta, 26, C.muted, 400));
+    y += 44;
+
+    const zhSize = 31;
+    for (const line of wrap(p.zh || p.description || '', textW, zhSize).slice(0, 2)) {
+      out.push(txt(textX, y + zhSize * 0.8, line, zhSize, C.body, 400));
+      y += 46;
+    }
+
+    top = y + 28;
+
+    if (i < projects.length - 1) {
+      out.push(
+        `<rect x="${PAD_X}" y="${top.toFixed(1)}" width="${inner}" height="1" fill="${C.line}" opacity="0.5"/>`
+      );
+      top += 28;
+    }
+  });
+
+  // ---------- 页脚 ----------
+  top += 30;
+  out.push(`<rect x="${PAD_X}" y="${top.toFixed(1)}" width="${inner}" height="1" fill="${C.line}"/>`);
+  top += 46;
+  if (doc.footer) {
+    const s = 30;
+    for (const line of wrap(doc.footer, inner, s).slice(0, 2)) {
+      out.push(txt(PAD_X, top + s * 0.8, line, s, C.muted, 400));
+      top += 46;
+    }
+  }
+
+  const height = Math.round(Math.max(top + PAD_BOTTOM, 1080));
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${height}" viewBox="0 0 ${W} ${height}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${C.bg0}"/>
+      <stop offset="1" stop-color="${C.bg1}"/>
+    </linearGradient>
+  </defs>
+  <rect width="${W}" height="${height}" fill="url(#bg)"/>
+  ${out.join('\n  ')}
+</svg>`;
+
+  return { svg, width: W, height };
 }

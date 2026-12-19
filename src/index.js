@@ -1,11 +1,12 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildCard, renderPng } from './card.js';
-import { generateContent } from './ai.js';
+import { buildListCard, renderPng } from './card.js';
+import { annotateProjects } from './ai.js';
+import { fetchDailyProjects } from './trending.js';
 import { publishImage, buildImageUrl, waitForImage } from './publish.js';
 import { sendPushPlus, buildHtml } from './push.js';
-import { parseLinks, stripLinks, escHtml } from './links.js';
+import { parseLinks, escHtml } from './links.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -49,30 +50,18 @@ function todayInfo(tz) {
   };
 }
 
-const SAMPLE = {
-  title: '把今天收好，明天再说',
-  digest: '一天里总有几件没做完的事，它们不着急，你也不用现在解决。',
-  blocks: [
-    {
-      type: 'p',
-      text: '晚上九点之后，人的自控力会明显变弱，这也是为什么很多人一到这个点就想吃宵夜、刷手机停不下来。不是你不够自律，是这套生理机制本来就偏袒夜晚。',
-    },
-    { type: 'h2', text: '今晚一个小知识' },
-    {
-      type: 'ul',
-      items: [
-        '睡前 90 分钟洗个热水澡，体温回落的过程会让人更容易入睡。',
-        '把「明天第一件事」写在纸上，能显著减少躺下后的反刍思维。',
-        '房间温度降到 19℃ 左右，深度睡眠的时间会变长。',
-      ],
-    },
-    {
-      type: 'p',
-      text: '如果今天有一件事没做完，把它写下来放进明天的清单就够了。未完成的事一旦有了位置，大脑就肯放你走。',
-    },
-  ],
-  footer: '晚安，明天见。',
-};
+const SAMPLE_PROJECTS = [
+  { fullName: 'astral-sh/uv', language: 'Rust', stars: 58200, category: '新秀', zh: '用 Rust 写的 Python 包管理器，装依赖快到像没装过' },
+  { fullName: 'microsoft/markitdown', language: 'Python', stars: 75300, category: '新秀', zh: '把 Word、PDF、PPT 一键转成 Markdown，再喂给模型' },
+  { fullName: 'tldraw/tldraw', language: 'TypeScript', stars: 42100, category: '设计', zh: '能嵌进网页的无限画布白板，开源版 Figma 手感' },
+  { fullName: 'charmbracelet/glow', language: 'Go', stars: 18400, category: '命令行', zh: '在终端里把 Markdown 渲染得漂漂亮亮，读 README 很舒服' },
+  { fullName: 'jesseduffield/lazygit', language: 'Go', stars: 62000, category: '命令行', zh: '给 git 配了个全键盘终端界面，暂存和 rebase 不用背命令' },
+  { fullName: '1Panel-dev/1Panel', language: 'Go', stars: 25100, category: '自托管', zh: '现代 Linux 服务器管理面板，装 Docker 应用像逛应用商店' },
+  { fullName: 'pomber/git-history', language: 'JavaScript', stars: 13700, category: '好玩', zh: '像刷时间线一样，看某个文件在 git 里的历次版本' },
+  { fullName: 'codecrafters-io/build-your-own-x', language: '', stars: 412000, category: '综合', zh: '自己动手重造 Redis、Git、Docker，练手项目大全' },
+  { fullName: 'MarlinFirmware/Marlin', language: 'C++', stars: 16800, category: '硬件', zh: '3D 打印机里最常见的开源固件，折腾机器绕不开它' },
+  { fullName: 'immich-app/immich', language: 'TypeScript', stars: 74100, category: '自托管', zh: '自建 Google Photos，手机照片自动备份还带人脸识别' },
+].map((p) => ({ ...p, url: `https://github.com/${p.fullName}`, description: '', topics: [] }));
 
 function loadLinks() {
   const p = join(ROOT, 'links.md');
@@ -80,34 +69,42 @@ function loadLinks() {
   return parseLinks(readFileSync(p, 'utf8'));
 }
 
-async function makeContent({ sample, links }) {
-  if (sample) return SAMPLE;
+function fallbackCopy(projects) {
+  return {
+    title: 'GitHub 今日精选：10 个值得一看的项目',
+    digest: '从今天 GitHub 上挑出来的 10 个项目，热门和有趣都有。',
+    footer: '今晚就逛到这儿。',
+    items: projects.map((p) => ({
+      repo: p.fullName,
+      zh: (p.description || '暂无简介').slice(0, 46),
+    })),
+  };
+}
 
-  const promptFile = join(ROOT, 'prompt.md');
-  const tpl = readFileSync(promptFile, 'utf8');
-  const info = todayInfo(process.env.TZ_NAME || 'Asia/Shanghai');
-  const userPrompt = tpl.replaceAll('{{date}}', info.full);
+async function makeCopy({ projects, dateText }) {
+  const tpl = readFileSync(join(ROOT, 'prompt.md'), 'utf8');
 
   const baseUrl = process.env.LLM_BASE_URL;
   const apiKey = process.env.LLM_API_KEY;
   const model = process.env.LLM_MODEL;
   if (!baseUrl || !apiKey || !model) {
-    throw new Error('缺少 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL，无法生成内容');
+    throw new Error('缺少 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL，无法生成导读');
   }
 
   let lastErr;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      return await generateContent({
+      return await annotateProjects({
         baseUrl,
         apiKey,
         model,
-        userPrompt,
-        allowLinks: links,
+        promptTemplate: tpl,
+        dateText,
+        projects,
       });
     } catch (e) {
       lastErr = e;
-      console.log(`第 ${attempt} 次生成失败：${e.message}`);
+      console.log(`      第 ${attempt} 次生成失败：${e.message}`);
     }
   }
   throw lastErr;
@@ -116,56 +113,95 @@ async function makeContent({ sample, links }) {
 async function main() {
   loadDotEnv();
 
+  // 自检：只发一条最短的纯文本消息，用来判断 PushPlus 通道本身通不通
+  if (process.argv.includes('--selftest')) {
+    console.log('PushPlus 自检：发送一条纯文本消息');
+    const r = await sendPushPlus({
+      token: process.env.PUSHPLUS_TOKEN,
+      title: 'PushPlus 自检',
+      content: '如果你看到这条消息，说明 PushPlus 通道是通的。',
+      template: 'txt',
+    });
+    console.log('自检通过：', JSON.stringify(r));
+    return;
+  }
+
   const dry = process.argv.includes('--dry');
-  const sample = process.argv.includes('--sample') || (!dry && process.env.USE_SAMPLE === '1');
+  const sample = process.argv.includes('--sample');
   const dateOverride = process.argv.find((a) => a.startsWith('--date='))?.split('=')[1];
 
   const tz = process.env.TZ_NAME || 'Asia/Shanghai';
   const info = todayInfo(tz);
   const date = dateOverride || info.iso;
 
-  console.log(`[1/4] 生成内容（${date}）${sample ? ' — 使用示例内容' : ''}`);
-  const links = loadLinks();
-  if (links.length) console.log(`      白名单链接 ${links.length} 条`);
-  const doc = await makeContent({ sample, links });
+  // ---------- 1. 抓项目 ----------
+  console.log(`[1/4] 抓取 GitHub 今日项目（${date}）${sample ? ' — 使用示例数据' : ''}`);
+  let projects;
+  if (sample) {
+    projects = SAMPLE_PROJECTS;
+  } else {
+    projects = await fetchDailyProjects({
+      token: process.env.GITHUB_TOKEN || process.env.GH_PUSH_TOKEN,
+    });
+  }
+  if (!projects.length) throw new Error('没抓到任何项目（检查 Actions 日志里的抓取失败原因）');
+  console.log(`      选出 ${projects.length} 个：${projects.map((p) => p.fullName).join(', ')}`);
 
-  const artist = {
-    ...doc,
-    dateText: info.text,
-    brand: process.env.BRAND || '每日推送',
-  };
-
-  // 卡片只做封面：标题 + 摘要 + 要点。完整正文放在消息文字里，避免重复。
-  const cardBlocks = (artist.blocks || [])
-    .filter((b) => b.type !== 'p')
-    .slice(0, 3)
-    .map((b) =>
-      b.type === 'ul'
-        ? { type: 'ul', items: b.items.map(stripLinks).slice(0, 3) }
-        : { type: b.type, text: stripLinks(b.text) }
-    );
-
-  if (!cardBlocks.length) {
-    const first = (artist.blocks || []).find((b) => b.type === 'p');
-    if (first) cardBlocks.push({ type: 'p', text: stripLinks(first.text).slice(0, 96) });
+  // ---------- 2. AI 写导读 ----------
+  console.log('[2/4] 生成中文导读');
+  let copy;
+  let usedFallback = false;
+  if (sample) {
+    copy = {
+      title: '今天这十个，值得挨个点开',
+      digest: '从装依赖到自建相册，今天的榜单从工具链一路排到硬件。',
+      footer: '挑一个今晚试试，明天见。',
+      items: projects.map((p) => ({ repo: p.fullName, zh: p.zh })),
+    };
+  } else {
+    try {
+      copy = await makeCopy({ projects, dateText: info.full });
+    } catch (e) {
+      usedFallback = true;
+      console.log(`      导读生成失败，降级用英文原简介：${e.message}`);
+      copy = fallbackCopy(projects);
+    }
   }
 
+  const zhByRepo = new Map();
+  for (const it of copy.items || []) {
+    if (it?.repo) zhByRepo.set(String(it.repo).toLowerCase(), it.zh);
+  }
+
+  const rich = projects.map((p) => ({
+    ...p,
+    zh: zhByRepo.get(p.fullName.toLowerCase()) || (p.description || '暂无简介').slice(0, 46),
+  }));
+
+  // ---------- 3. 渲染榜单卡片 ----------
   const cardDoc = {
-    ...artist,
-    title: stripLinks(artist.title),
-    digest: stripLinks(artist.digest),
-    footer: stripLinks(artist.footer),
-    blocks: cardBlocks,
+    brand: process.env.BRAND || 'GitHub 每日精选',
+    dateText: info.text,
+    title: copy.title,
+    digest: copy.digest,
+    footer: copy.footer,
+    projects: rich.map((p) => ({
+      fullName: p.fullName,
+      language: p.language,
+      stars: p.stars,
+      category: p.category,
+      zh: p.zh,
+    })),
   };
 
-  console.log(`[2/4] 渲染卡片：${cardDoc.title}`);
-  const { svg, height } = buildCard(cardDoc);
+  console.log(`[3/4] 渲染榜单卡片：${copy.title}`);
+  const { svg, height } = buildListCard(cardDoc);
   const png = renderPng(svg);
 
   mkdirSync(OUT, { recursive: true });
   writeFileSync(join(OUT, 'card.svg'), svg, 'utf8');
   writeFileSync(join(OUT, 'card.png'), png);
-  writeFileSync(join(OUT, 'content.json'), JSON.stringify(artist, null, 2), 'utf8');
+  writeFileSync(join(OUT, 'content.json'), JSON.stringify({ ...cardDoc, projects: rich }, null, 2), 'utf8');
   console.log(`      out/card.png  ${(png.length / 1024).toFixed(0)} KB  1080×${height}`);
 
   if (dry) {
@@ -173,14 +209,14 @@ async function main() {
     return;
   }
 
-  // ---------- 发布图片 ----------
+  // ---------- 4. 发布图片 ----------
   const [owner, repo] = (process.env.GITHUB_REPOSITORY || '').split('/');
   const token = process.env.GITHUB_TOKEN || process.env.GH_PUSH_TOKEN;
   let imageUrl = '';
 
   if (owner && repo && token) {
     try {
-      console.log('[3/4] 发布图片到 assets 分支');
+      console.log('[4/4] 发布图片到 assets 分支');
       const path = publishImage({ file: join(OUT, 'card.png'), date, owner, repo, token });
 
       const candidates = [
@@ -209,23 +245,26 @@ async function main() {
       imageUrl = '';
     }
   } else {
-    console.log('[3/4] 没有 GITHUB_REPOSITORY / GITHUB_TOKEN，跳过图片发布，只发文字');
+    console.log('[4/4] 没有 GITHUB_REPOSITORY / GITHUB_TOKEN，跳过图片发布，只发文字');
   }
 
   // ---------- 推送 ----------
-  console.log('[4/4] 推送到微信');
+  console.log('      推送到微信');
+  const links = [...loadLinks(), ...rich.map((p) => ({ text: p.fullName, url: p.url }))];
   const html = buildHtml({
-    doc,
+    digest: copy.digest,
+    projects: rich,
     imageUrl,
     dateText: info.text,
+    footer: copy.footer,
     links,
   });
   await sendPushPlus({
     token: process.env.PUSHPLUS_TOKEN,
-    title: doc.title,
+    title: copy.title,
     content: html,
   });
-  console.log('      推送成功');
+  console.log(`      推送成功${usedFallback ? '（导读为降级版本）' : ''}`);
 }
 
 main().catch(async (err) => {
@@ -233,7 +272,7 @@ main().catch(async (err) => {
 
   // 失败也要让你在手机上知道，否则你只会看到「今天没来」
   try {
-    if (!process.argv.includes('--dry')) {
+    if (!process.argv.includes('--dry') && !process.argv.includes('--selftest')) {
       await sendPushPlus({
         token: process.env.PUSHPLUS_TOKEN,
         title: '今日卡片生成失败',

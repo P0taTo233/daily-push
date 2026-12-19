@@ -6,6 +6,11 @@ on:
     # 想改时间就改这里：北京时间 = UTC + 8，例如 21:30 → '30 13 * * *'
     - cron: '0 12 * * *'
   workflow_dispatch: # 允许手动点一次，方便测试
+    inputs:
+      selftest:
+        description: '只发一条纯文本自检消息（排查 PushPlus 通道）'
+        type: boolean
+        default: false
 
 permissions:
   contents: write # 需要把图片推到 assets 分支
@@ -47,7 +52,7 @@ jobs:
 
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: node src/index.js
+        run: node src/index.js ${{ inputs.selftest == true && '--selftest' || '' }}
 
       - name: 保存当天卡片（方便排查）
         if: always()
